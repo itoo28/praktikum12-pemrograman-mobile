@@ -1,122 +1,210 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
-void main() {
-  runApp(const MyApp());
+void main() => runApp(const MaterialApp(
+  debugShowCheckedModeBanner: false,
+  home: BarangPage(),
+));
+
+const apiUrl = 'http://127.0.0.1:8000/barang.php';
+
+class Barang {
+  final int id;
+  final String kode;
+  final String nama;
+  final int stok;
+
+  const Barang({required this.id, required this.kode, required this.nama, required this.stok});
+
+  factory Barang.fromJson(Map<String, dynamic> json) => Barang(
+    id: (json['id'] as num).toInt(),
+    kode: json['kode'] as String,
+    nama: json['nama'] as String,
+    stok: (json['stok'] as num).toInt(),
+  );
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class ApiException implements Exception {
+  final String message;
+  ApiException(this.message);
+  @override String toString() => message;
+}
 
-  // This widget is the root of your application.
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
-    );
+class BarangApi {
+  final http.Client client;
+  BarangApi(this.client);
+
+  Future<dynamic> request(String method, {int? id, Map<String, dynamic>? body}) async {
+    final uri = Uri.parse(apiUrl).replace(queryParameters: id == null ? null : {'id': '$id'});
+    late http.Response response;
+    try {
+      response = await client.send(http.Request(method, uri)
+        ..headers['Content-Type'] = 'application/json'
+        ..body = body == null ? '' : jsonEncode(body)
+      ).then(http.Response.fromStream).timeout(const Duration(seconds: 10));
+    } catch (e) {
+      throw ApiException('Tidak dapat menghubungi server: $e');
+    }
+    dynamic data;
+    if (response.body.isNotEmpty) {
+      try { data = jsonDecode(response.body); }
+      catch (_) { throw ApiException('Respons server bukan JSON yang valid'); }
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final pesan = data is Map ? data['error']?.toString() : null;
+      throw ApiException('HTTP ${response.statusCode}: ${pesan ?? 'Permintaan gagal'}');
+    }
+    return data;
+  }
+
+  Future<List<Barang>> semua() async {
+    final data = await request('GET');
+    if (data is! List) throw ApiException('Format daftar tidak sesuai');
+    return data.map((x) => Barang.fromJson(x as Map<String, dynamic>)).toList();
+  }
+
+  Future<void> tambah(String kode, String nama, int stok) async {
+    await request('POST', body: {'kode': kode, 'nama': nama, 'stok': stok});
+  }
+  Future<void> ubah(Barang barang, String kode, String nama, int stok) async {
+    await request('PUT', id: barang.id, body: {'kode': kode, 'nama': nama, 'stok': stok});
+  }
+  Future<void> ubahStok(Barang barang, int stok) async {
+    await request('PATCH', id: barang.id, body: {'stok': stok});
+  }
+  Future<void> hapus(Barang barang) async {
+    await request('DELETE', id: barang.id);
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
-
-  @override
-  State<MyHomePage> createState() => _MyHomePageState();
+class BarangPage extends StatefulWidget {
+  const BarangPage({super.key});
+  @override State<BarangPage> createState() => _BarangPageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _BarangPageState extends State<BarangPage> {
+  final BarangApi api = BarangApi(http.Client());
+  List<Barang> daftar = [];
+  bool loading = false;
+  String? pesanError;
 
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
-    });
+  @override void initState() { super.initState(); muat(); }
+  @override void dispose() { api.client.close(); super.dispose(); }
+
+  Future<void> muat() async {
+    setState(() { loading = true; pesanError = null; });
+    try {
+      final hasil = await api.semua();
+      if (!mounted) return;
+      setState(() => daftar = hasil);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => pesanError = '$e');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
+  Future<void> aksi(Future<void> Function() fn) async {
+    try {
+      await fn();
+      if (!mounted) return;
+      await muat();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
+  }
+
+  Future<void> bukaForm({Barang? barang}) async {
+    final hasil = await Navigator.push<Map<String, dynamic>>(context,
+      MaterialPageRoute(builder: (_) => BarangFormPage(barang: barang)));
+    if (hasil == null || !mounted) return;
+    await aksi(() => barang == null
+      ? api.tambah(hasil['kode'] as String, hasil['nama'] as String, hasil['stok'] as int)
+      : api.ubah(barang, hasil['kode'] as String, hasil['nama'] as String, hasil['stok'] as int));
+  }
+  Future<void> tambahSatuStok(Barang barang) async {
+    await aksi(() => api.ubahStok(barang, barang.stok + 1));
+  }
+  Future<void> konfirmasiHapus(Barang barang) async {
+    final setuju = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
+      title: const Text('Hapus barang?'),
+      content: Text('Hapus ${barang.nama}?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Batal')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Hapus')),
+      ],
+    ));
+    if (setuju == true) await aksi(() => api.hapus(barang));
+  }
+
+  @override Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
-        ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ),
+      appBar: AppBar(title: const Text('Inventaris Laboratorium')),
+      body: Column(children: [
+        Padding(padding: const EdgeInsets.all(12), child: Row(children: [
+          const Expanded(child: Text('Data dari PHP + MySQL')),
+          IconButton(onPressed: loading ? null : muat, icon: const Icon(Icons.refresh)),
+        ])),
+        if (loading) const LinearProgressIndicator(),
+        if (pesanError != null) Padding(padding: const EdgeInsets.all(12), child: Text(pesanError!, style: const TextStyle(color: Colors.red))),
+        Expanded(child: daftar.isEmpty
+          ? Center(child: Text(loading ? 'Memuat...' : 'Belum ada data atau gagal dimuat'))
+          : ListView.builder(
+              itemCount: daftar.length,
+              itemBuilder: (context, i) {
+                final b = daftar[i];
+                return Card(child: ListTile(
+                  title: Text(b.nama),
+                  subtitle: Text('${b.kode} | Stok: ${b.stok}'),
+                  trailing: Wrap(spacing: 1, children: [
+                    IconButton(icon: const Icon(Icons.edit), tooltip: "Edit", onPressed: () => bukaForm(barang: b)),
+                    IconButton(icon: const Icon(Icons.add_circle_outline), tooltip: "Tambah stok", onPressed: () => tambahSatuStok(b)),
+                    IconButton(icon: const Icon(Icons.delete_outline), tooltip: "Hapus", onPressed: () => konfirmasiHapus(b)),
+                  ]),
+                ));
+              },
+            )),
+      ]),
+      floatingActionButton: FloatingActionButton(onPressed: () => bukaForm(), child: const Icon(Icons.add)),
     );
   }
+}
+
+class BarangFormPage extends StatefulWidget {
+  final Barang? barang;
+  const BarangFormPage({super.key, this.barang});
+  @override State<BarangFormPage> createState() => _BarangFormPageState();
+}
+class _BarangFormPageState extends State<BarangFormPage> {
+  final formKey = GlobalKey<FormState>();
+  late final TextEditingController kode;
+  late final TextEditingController nama;
+  late final TextEditingController stok;
+  @override void initState() {
+    super.initState();
+    kode = TextEditingController(text: widget.barang?.kode ?? '');
+    nama = TextEditingController(text: widget.barang?.nama ?? '');
+    stok = TextEditingController(text: widget.barang?.stok.toString() ?? '0');
+  }
+  @override void dispose() { kode.dispose(); nama.dispose(); stok.dispose(); super.dispose(); }
+  @override Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(widget.barang == null ? 'Tambah Barang' : 'Edit Barang')),
+    body: Form(key: formKey, child: ListView(padding: const EdgeInsets.all(16), children: [
+      TextFormField(controller: kode, decoration: const InputDecoration(labelText: 'Kode'),
+        validator: (v) => v == null || v.trim().isEmpty ? 'Kode wajib diisi' : null),
+      TextFormField(controller: nama, decoration: const InputDecoration(labelText: 'Nama'),
+        validator: (v) => v == null || v.trim().isEmpty ? 'Nama wajib diisi' : null),
+      TextFormField(controller: stok, decoration: const InputDecoration(labelText: 'Stok'),
+        keyboardType: TextInputType.number,
+        validator: (v) => int.tryParse(v ?? '') == null || int.parse(v!) < 0 ? 'Stok harus bilangan bulat >= 0' : null),
+      const SizedBox(height: 20),
+      FilledButton(onPressed: () {
+        if (!formKey.currentState!.validate()) return;
+        Navigator.pop(context, {'kode': kode.text.trim(), 'nama': nama.text.trim(), 'stok': int.parse(stok.text)});
+      }, child: const Text('Simpan')),
+    ])),
+  );
 }
