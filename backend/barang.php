@@ -20,12 +20,12 @@ function jawab(int $status, mixed $data = null): never {
 }
 function bodyJson(): array {
     $raw = file_get_contents('php://input');
-    try { $data = json_decode($raw, true, 512, JSON_THROW_ON_ERROR); }
+    try { $decoded = json_decode($raw, false, 512, JSON_THROW_ON_ERROR); }
     catch (JsonException $e) { jawab(400, ['error' => 'JSON tidak valid']); }
-    if (!is_array($data) || array_is_list($data)) {
+    if (!($decoded instanceof stdClass)) {
         jawab(400, ['error' => 'Body harus berupa objek JSON']);
     }
-    return $data;
+    return json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
 }
 function validasi(array $data, bool $lengkap): array {
     $izin = ['kode', 'nama', 'stok'];
